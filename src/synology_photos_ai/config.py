@@ -67,6 +67,11 @@ class Settings(BaseSettings):
         default=False,
         validation_alias="USE_LOCATION_IN_PROMPT",
     )
+    # Copy named Synology People clusters into ai-person-* tags (no extra vision call).
+    use_synology_person_tags: bool = Field(
+        default=False,
+        validation_alias="USE_SYNOLOGY_PERSON_TAGS",
+    )
     # Concurrent vision API calls (download + analyze). NAS writes stay sequential.
     process_parallel: int = Field(
         default=1,
