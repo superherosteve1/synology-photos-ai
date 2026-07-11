@@ -22,6 +22,10 @@ from synology_photos_ai.pipeline.filenames import (
 from synology_photos_ai.store.state import ProcessState, StateStore
 from synology_photos_ai.synology.client import PhotoItem, SynologyPhotosClient
 from synology_photos_ai.synology.location import format_location_prompt
+from synology_photos_ai.synology.person import (
+    merge_person_and_vision_tags,
+    person_tags_for_names,
+)
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -371,6 +375,16 @@ class PhotoProcessor:
         )
         return analysis
 
+    def _tags_for_item(self, item: PhotoItem, vision_tags: list[str]) -> list[str]:
+        person_tags: list[str] = []
+        if self._settings.use_synology_person_tags:
+            person_tags = person_tags_for_names(item.person_names, self._settings)
+        return merge_person_and_vision_tags(
+            person_tags,
+            vision_tags,
+            max_tags=self._settings.max_tags,
+        )
+
     def _apply_writes(
         self,
         item: PhotoItem,
@@ -388,6 +402,12 @@ class PhotoProcessor:
                 item.filename,
             )
 
+        tags_to_apply = self._tags_for_item(item, analysis.tags)
+        final_analysis = PhotoAnalysis(
+            description=analysis.description,
+            tags=tags_to_apply,
+        )
+
         if dry_run:
             if force:
                 old = self._existing_prefix_tag_names(item)
@@ -395,14 +415,18 @@ class PhotoProcessor:
                     console.print(f"  [dim]would remove tags: {', '.join(old)}[/dim]")
             console.print(f"[cyan]DRY RUN[/cyan] {item.filename}")
             if self._settings.write_description:
-                console.print(f"  description: {analysis.description}")
+                console.print(f"  description: {final_analysis.description}")
             else:
                 console.print(
                     f"  [dim]description (WRITE_DESCRIPTION=false — would not write): "
-                    f"{analysis.description}[/dim]"
+                    f"{final_analysis.description}[/dim]"
                 )
-            console.print(f"  tags: {', '.join(analysis.tags)}")
-            return PhotoAnalysisResult(item=item, analysis=analysis)
+            if self._settings.use_synology_person_tags and item.person_names:
+                console.print(
+                    f"  [dim]synology people: {', '.join(item.person_names)}[/dim]"
+                )
+            console.print(f"  tags: {', '.join(final_analysis.tags)}")
+            return PhotoAnalysisResult(item=item, analysis=final_analysis)
 
         if force:
             old_tag_ids = self._existing_prefix_tag_ids(item)
@@ -411,9 +435,9 @@ class PhotoProcessor:
 
         # Set description before tags: on some DSM versions Browse.Item.set clears
         # existing tag associations when it runs after add_tag.
-        if self._settings.write_description and analysis.description:
+        if self._settings.write_description and final_analysis.description:
             try:
-                self._client.set_description(item.id, analysis.description)
+                self._client.set_description(item.id, final_analysis.description)
                 logger.info("Wrote description for photo %s (%s)", item.id, item.filename)
             except Exception as exc:
                 logger.warning(
@@ -426,7 +450,7 @@ class PhotoProcessor:
                     f"[yellow]Warning:[/yellow] description not saved for {item.filename}: {exc}"
                 )
 
-        if not analysis.tags:
+        if not final_analysis.tags:
             logger.warning(
                 "No tags to apply for photo %s (%s); description may still have been written",
                 item.id,
@@ -436,19 +460,19 @@ class PhotoProcessor:
                 f"[yellow]Warning:[/yellow] no tags generated for {item.filename}"
             )
         else:
-            self._apply_tags(item, analysis.tags, tag_cache=tag_cache)
+            self._apply_tags(item, final_analysis.tags, tag_cache=tag_cache)
 
         self._store.mark_processed(
             ProcessState(
                 photo_id=item.id,
                 filename=item.filename,
-                description=analysis.description,
-                tags=analysis.tags,
+                description=final_analysis.description,
+                tags=final_analysis.tags,
                 processed_at=StateStore.now_iso(),
                 model=self._settings.openai_model,
             )
         )
-        return PhotoAnalysisResult(item=item, analysis=analysis)
+        return PhotoAnalysisResult(item=item, analysis=final_analysis)
 
     def _apply_tags(
         self,

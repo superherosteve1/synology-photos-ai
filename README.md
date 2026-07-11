@@ -341,6 +341,7 @@ See [Docker](README.md#docker) for networking details.
 | `OPENAI_SEED` | Optional fixed seed for Ollama/OpenAI (omit for random). Same seed + same thumbnail → same output; does not help if JPG and NEF thumbnails differ |
 | `REUSE_JPEG_ANALYSIS_FOR_RAW` | When `true` (default), run vision once on JPEG/HEIC/etc. and **copy** description + tags to matching RAW/NEF (same basename). Saves ≈half the vision calls on RAW+JPEG libraries |
 | `USE_LOCATION_IN_PROMPT` | When `true`, include Synology **address** (city, country, landmark from EXIF GPS) in the vision prompt — factual place names without vision guessing. Default **`false`**. Falls back to coordinates only if geocoding is missing |
+| `USE_SYNOLOGY_PERSON_TAGS` | When `true`, copy **named** Synology [People](README.md#synology-people-passthrough) clusters into `ai-person-*` tags (e.g. `ai-person-jane-doe`). No extra vision call. Person tags are merged first and count toward `MAX_TAGS`. Default **`false`** |
 | `PROCESS_PARALLEL` | Concurrent **vision** calls (download + analyze; default **`1`**). Synology writes (description, tags, SQLite) stay **sequential**. Local Ollama: keep `1` unless you raised `OLLAMA_NUM_PARALLEL`. Cloud APIs: try **`2`–`4`** to hide latency |
 | `TAG_PREFIX` | Prefix for generated tags (default `ai`, e.g. `ai-beach`) |
 | `MAX_TAGS` | Max tags per photo (default 12) |
@@ -371,6 +372,24 @@ SQLite (`.state/processed.db`) and existing `ai-*` tags mean photos already hand
 1. **First run** — `process --force` with quality settings you can afford (time for local GPU, dollars for cloud).
 2. **Ongoing** — `watch` with default or the same settings; steady-state load stays low either way.
 3. **Re-tag after a model change** — another full `--force` pass; treat it like step 1 again.
+
+<a id="synology-people-passthrough"></a>
+
+### Synology People passthrough
+
+Synology Photos runs its own face clustering under **People**. When you name a cluster in the Photos UI, that name is available on each photo via the unofficial API (`additional=person` on `Browse.Item.list` / `get`).
+
+Set **`USE_SYNOLOGY_PERSON_TAGS=true`** to copy those names into tags like **`ai-person-jane-doe`** alongside vision tags. This does **not** call the vision model for identity — it only mirrors what Synology already detected and you named.
+
+**Setup:**
+
+1. In Synology Photos, open **People** and enable face recognition for your space (Personal or Shared).
+2. Name people in the UI (unnamed clusters are skipped).
+3. Add `USE_SYNOLOGY_PERSON_TAGS=true` to `.env` and run `process` or `watch`.
+
+**Limits:** Backs and profiles Synology never clustered stay untagged. Unnamed or “Unknown” clusters are ignored. Person tags are reserved first when merging with vision tags so they are less likely to be dropped by `MAX_TAGS`. Use `--force` to refresh person tags after you rename someone in Photos.
+
+**Dry run:** `process --dry-run --limit 5` prints `synology people: …` when names are present on the item.
 
 ### Re-tagging after a model change
 
@@ -728,6 +747,8 @@ If you omit `OPENAI_API_BASE`, inference runs on **OpenAI’s** hardware — no 
 | `LengthFinishReasonError` / length limit reached (e.g. 40960 completion tokens) | Ollama ignored output limits — ensure `OPENAI_API_BASE` is set (app sends `num_predict`), set `OPENAI_MAX_TOKENS=512`, try `llava-llama3` |
 | Many `non-JSON` / `plain-text vision` log lines with `bakllava` | Expected — tags come from description words. Use **`gemma3`** or `llava-llama3` for JSON-native tags |
 | Frequent `non-JSON` / `Second vision call (JSON retry)` with `llava-llama3` | Try **`gemma3`** — often returns JSON on the first call; or keep retries + updated prompts |
+| Container **stopped unexpectedly** (NAS alert, ≈weekly) | Watch used to **exit** on a failed poll (expired DSM session, NAS reboot, brief network/Ollama outage). Compose **`restart: unless-stopped`** brings it back; check **Container → Logs** for `Watch cycle failed` (transient — retried next interval) or a traceback (non-recoverable). Current builds **retry and re-login** instead of exiting — rebuild/redeploy the image |
+| `Temporary failure in name resolution` on `watch` | Container could not resolve **`SYNOLOGY_HOST`** (DuckDNS/hostname blip or Docker DNS). Use the NAS **LAN IP** in `SYNOLOGY_HOST` (e.g. `192.168.1.10:5001`) when the app runs in Docker on the NAS; fix **Control Panel → Network → DNS** if builds or polls fail often |
 
 ### Open WebUI (Ollama proxy)
 
@@ -956,9 +977,10 @@ docker compose run --rm synology-photos-ai watch --once
 2. Lists photos via `SYNO.Foto.Browse.Item` (personal) or `SYNO.FotoTeam.Browse.Item` (shared)
 3. Downloads an `xl`/`m`/`sm` thumbnail from the NAS
 4. Sends the image to your vision backend (direct Ollama, Open WebUI `/ollama/v1`, or OpenAI cloud) via LangChain structured output (`description`, `tags`)
-5. Optionally sets the photo description with `Browse.Item.set` (before tags — on some DSM builds `set` clears tags if it runs last)
-6. Creates tags via `Browse.GeneralTag.create` and attaches them with `Browse.Item.add_tag`
-7. Records processed photo IDs in SQLite to avoid duplicate work
+5. Optionally merges **Synology People** names into `ai-person-*` tags when `USE_SYNOLOGY_PERSON_TAGS=true`
+6. Optionally sets the photo description with `Browse.Item.set` (before tags — on some DSM builds `set` clears tags if it runs last)
+7. Creates tags via `Browse.GeneralTag.create` and attaches them with `Browse.Item.add_tag`
+8. Records processed photo IDs in SQLite to avoid duplicate work
 
 The `watch` command uses `Browse.RecentlyAdded` instead of scanning the full library — see [Bulk pass vs watch](README.md#bulk-pass-vs-watch-resolution-and-cost).
 
@@ -970,7 +992,7 @@ https://github.com/zeichensatz/SynologyPhotosAPI
 
 Key endpoints used:
 
-- `SYNO.Foto.Browse.Item` — `list`, `add_tag`, `set`
+- `SYNO.Foto.Browse.Item` — `list`, `add_tag`, `set` (optional `additional=person` when people passthrough is enabled)
 - `SYNO.Foto.Browse.GeneralTag` — `create`, `list`
 - `SYNO.Foto.Browse.RecentlyAdded` — `list`
 - `SYNO.Foto.Thumbnail` — `get`

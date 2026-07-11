@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from synology_photos_ai.config import Settings, Space
+from synology_photos_ai.synology.person import person_names_from_api
 from synology_photos_ai.synology.spaces import ApiNames, api_names_for
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ class PhotoItem:
     description: str | None = None
     gps: dict[str, Any] | None = None
     address: dict[str, Any] | None = None
+    person_names: list[str] = field(default_factory=list)
 
     @property
     def is_photo(self) -> bool:
@@ -118,6 +120,12 @@ class SynologyPhotosClient:
             return json.dumps(value)
         return json.dumps([value])
 
+    def _list_additional(self) -> list[str]:
+        fields = list(LIST_ADDITIONAL)
+        if self._settings.use_synology_person_tags:
+            fields.append("person")
+        return fields
+
     def _parse_item(self, raw: dict[str, Any]) -> PhotoItem:
         additional = raw.get("additional") or {}
         return PhotoItem(
@@ -131,6 +139,7 @@ class SynologyPhotosClient:
             description=additional.get("description"),
             gps=additional.get("gps") or None,
             address=additional.get("address") or None,
+            person_names=person_names_from_api(additional.get("person")),
         )
 
     def count_photos(self, *, folder_id: int | None = None) -> int:
@@ -177,7 +186,7 @@ class SynologyPhotosClient:
                 "method": "list",
                 "offset": 0,
                 "limit": limit,
-                "additional": self._json_list(LIST_ADDITIONAL),
+                "additional": self._json_list(self._list_additional()),
             }
         )
         return [
@@ -206,7 +215,7 @@ class SynologyPhotosClient:
             "method": "list",
             "offset": offset,
             "limit": limit,
-            "additional": self._json_list(LIST_ADDITIONAL),
+            "additional": self._json_list(self._list_additional()),
         }
         if folder_id is not None:
             data["folder_id"] = folder_id
@@ -333,7 +342,7 @@ class SynologyPhotosClient:
                         "version": "1",
                         "method": "get",
                         "id": id_value,
-                        "additional": self._json_list(LIST_ADDITIONAL),
+                        "additional": self._json_list(self._list_additional()),
                     }
                 )
                 data = payload.get("data") or {}
