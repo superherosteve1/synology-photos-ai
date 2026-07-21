@@ -11,20 +11,15 @@ from synology_photos_ai.synology.client import SynologyPhotosClient
 
 logger = logging.getLogger(__name__)
 
-# DSM session invalid / timeout (common after NAS reboot or idle timeout).
-_RECOVERABLE_SYNOLOGY_API_CODES = frozenset({106, 107, 119})
-
 
 def _is_recoverable_watch_error(exc: BaseException) -> bool:
     if isinstance(exc, (httpx.RequestError, ConnectionError, OSError)):
         return True
     if isinstance(exc, RuntimeError):
-        msg = str(exc)
-        if not msg.startswith("Synology API error "):
-            return False
-        for code in _RECOVERABLE_SYNOLOGY_API_CODES:
-            if f"Synology API error {code}:" in msg:
-                return True
+        # Any Synology API failure in watch should retry — Photos package updates
+        # often return transient codes (e.g. 117 internal, 119 session, 600 service)
+        # that would otherwise crash-loop the container under restart: unless-stopped.
+        return str(exc).startswith("Synology API error ")
     return False
 
 
