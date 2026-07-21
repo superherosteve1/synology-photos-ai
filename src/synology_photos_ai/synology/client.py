@@ -111,7 +111,12 @@ class SynologyPhotosClient:
                     "Synology login requires 2FA (OTP/authenticator). Use a dedicated DSM user "
                     "without 2FA, or an app-specific password if your DSM version supports it."
                 )
-            raise RuntimeError(f"Synology API error {code}: {data.get('api')}.{data.get('method')}")
+            detail = ""
+            if error and error.keys() - {"code"}:
+                detail = f" ({error})"
+            raise RuntimeError(
+                f"Synology API error {code}: {data.get('api')}.{data.get('method')}{detail}"
+            )
         return payload
 
     @staticmethod
